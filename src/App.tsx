@@ -7,6 +7,7 @@ import { RoutinePage } from '@/pages/RoutinePage'
 import { ExamsPage } from '@/pages/ExamsPage'
 import { LogPage } from '@/pages/LogPage'
 import { GpaPage } from '@/pages/GpaPage'
+import { ResourcesPage } from '@/pages/ResourcesPage'
 // pdf.js is large, so the practice page loads only when someone opens it.
 const PracticePage = lazy(() => import('@/pages/PracticePage').then((m) => ({ default: m.PracticePage })))
 
@@ -17,6 +18,7 @@ const NAV = [
   { to: '/practice', label: 'Practice' },
   { to: '/gpa', label: 'GPA' },
   { to: '/log', label: 'Log' },
+  { to: '/resources', label: 'Resources' },
 ]
 
 export default function App() {
@@ -101,6 +103,7 @@ function Route({ path }: { path: string }) {
   if (path === '/exams') return <ExamsPage />
   if (path === '/log') return <LogPage />
   if (path === '/gpa') return <GpaPage />
+  if (path === '/resources') return <ResourcesPage />
   if (path === '/practice') {
     return (
       <Suspense fallback={<p className="text-muted py-16 text-center">Loading the paper viewer…</p>}>

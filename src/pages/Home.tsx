@@ -1,5 +1,5 @@
 import { motion } from 'motion/react'
-import { ArrowRight, CalendarCheck, CalendarRange, Calculator, FileText, GraduationCap, LineChart } from 'lucide-react'
+import { ArrowRight, BookOpen, CalendarCheck, CalendarRange, Calculator, FileText, GraduationCap, LineChart } from 'lucide-react'
 import { Card, TONES, Tone } from '@/components/ui'
 import { Link } from '@/lib/router'
 import { Reveal, Stagger, StaggerItem } from '@/components/motion'
@@ -72,6 +72,16 @@ const TOOLS: {
     blurb:
       'Tell it your units, your exam dates and the hours you actually have. It builds a day by day plan that front-loads the units you find hardest.',
     points: ['No sign up, ever', 'Exports to your calendar', 'Weighted to your weakest units'],
+    ready: true,
+  },
+  {
+    to: '/resources',
+    tone: 'amber',
+    icon: <BookOpen size={20} />,
+    title: 'Free resources',
+    blurb:
+      'Shared drives, topicals, revision notes, YouTube channels, communities and past paper sites for IGCSE and IAL, sorted by type and level.',
+    points: ['45 resources, 61 links', 'Filter by IGCSE or IAL', 'Search by subject or type'],
     ready: true,
   },
 ]
