@@ -708,7 +708,7 @@ function Setup({
         <p className="text-muted mt-4 leading-relaxed mx-auto max-w-xl">
           Browse the full Edexcel and Cambridge archive by subject and sitting, and open any paper
           beside its mark scheme. The scheme stays locked question by question until you've attempted
-          it — so revision is practice, not just reading the answers.
+          it, so revision is practice, not just reading the answers.
         </p>
       </motion.section>
 
