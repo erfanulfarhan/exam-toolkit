@@ -1,12 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronRight, Columns2, Crosshair, Expand, Eye, GripVertical, Lock, LockOpen, Minus, PanelLeft, Pause, Play, Plus, RotateCcw, Rows2, TimerReset, Timer as TimerIcon, X } from 'lucide-react'
+import { Bookmark, CheckCircle2, ChevronRight, Circle, Columns2, Crosshair, Eraser, Expand, Eye, Flag, GripVertical, Highlighter, Keyboard, Lock, LockOpen, Minus, MousePointer2, PanelLeft, Pause, PenLine, Play, Plus, RotateCcw, Rows2, Trash2, TimerReset, Timer as TimerIcon, X } from 'lucide-react'
 import { Card, Field, NumInput, Segmented, Select, TONES } from '@/components/ui'
 import { LoadedPaper, anchorFor, loadPdf, paperKey, questionList, renderInto } from '@/lib/paper'
 import { PaperChoice, PaperMeta, unitGroup } from '@/lib/library'
 import { saveEntry } from '@/lib/log'
+import { recordCompleted, recordMock, recordQuestion } from '@/lib/activity'
 import { MarkPaper, MarkResult } from '@/components/MarkPaper'
 import { PaperLibrary } from '@/components/PaperLibrary'
+import { InkLayer, InkTool, Stroke } from '@/components/InkLayer'
+import { loadBookmarks, writeBookmarks } from '@/lib/bookmarks'
+
+/** Reads a JSON value kept per paper, falling back when absent or unreadable. */
+function readStore<T>(name: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(name)
+    return raw == null ? fallback : (JSON.parse(raw) as T)
+  } catch { return fallback }
+}
+
+const SHORTCUTS: [string, string][] = [
+  ['→ or N', 'Next question'],
+  ['← or P', 'Previous question'],
+  ['M', 'Show the mark scheme for this question'],
+  ['B', 'Bookmark this question'],
+  ['D', 'Pen, highlighter, eraser, then off'],
+  ['Esc', 'Put the pen down'],
+  ['F', 'Fullscreen'],
+  ['?', 'Show these shortcuts'],
+]
 
 type Mode = 'question' | 'full'
 type Progress = Record<number, { attempted: boolean; marks?: number }>
@@ -60,6 +82,15 @@ export function PracticePage() {
   // wrong place. Keyed per paper alongside their progress.
   const [manual, setManual] = useState<Record<number, { page: number; y: number }>>({})
   const shell = useRef<HTMLDivElement>(null)
+  // Viewer tools, all kept per paper in this browser: writing on the question
+  // paper, starred questions, "complete", and minutes sat as a mock.
+  const [tool, setTool] = useState<InkTool>('off')
+  const [ink, setInk] = useState<Record<number, Stroke[]>>({})
+  const [starred, setStarred] = useState<number[]>([])
+  const [completed, setCompleted] = useState(false)
+  const [mockMinutes, setMockMinutes] = useState(0)
+  const [mocking, setMocking] = useState(false)
+  const [help, setHelp] = useState(false)
 
   const questions = useMemo(
     () => (qp && ms ? questionList(qp.anchors, ms.anchors) : []),
@@ -89,6 +120,20 @@ export function PracticePage() {
   useEffect(() => {
     if (storeKey) localStorage.setItem('anchors.' + storeKey, JSON.stringify(manual))
   }, [storeKey, manual])
+
+  // Loaded before the effects that save them, like progress above, so a newly
+  // opened paper reads its own state before anything is written under its key.
+  useEffect(() => {
+    if (!storeKey) return
+    setInk(readStore('ink.' + storeKey, {}))
+    setStarred(readStore('stars.' + storeKey, []))
+    setCompleted(readStore('complete.' + storeKey, false))
+    setMockMinutes(readStore('mock.' + storeKey, 0))
+  }, [storeKey])
+  useEffect(() => { if (storeKey) localStorage.setItem('ink.' + storeKey, JSON.stringify(ink)) }, [storeKey, ink])
+  useEffect(() => { if (storeKey) localStorage.setItem('stars.' + storeKey, JSON.stringify(starred)) }, [storeKey, starred])
+  useEffect(() => { if (storeKey) localStorage.setItem('complete.' + storeKey, JSON.stringify(completed)) }, [storeKey, completed])
+  useEffect(() => { if (storeKey) localStorage.setItem('mock.' + storeKey, JSON.stringify(mockMinutes)) }, [storeKey, mockMinutes])
 
   // The library hands over a paper and its subject's other papers at once, so
   // this both opens the pick and stocks the in-viewer switcher. A library paper
@@ -127,10 +172,28 @@ export function PracticePage() {
   }, [])
 
   const attempted = (n: number) => !!progress[n]?.attempted
-  const markAttempted = (n: number) =>
+  const markAttempted = (n: number) => {
+    if (storeKey) recordQuestion(storeKey, n)
     setProgress((p) => ({ ...p, [n]: { ...p[n], attempted: true } }))
-  const setMarks = (n: number, marks: number | undefined) =>
+  }
+  const setMarks = (n: number, marks: number | undefined) => {
+    if (storeKey) recordQuestion(storeKey, n)
     setProgress((p) => ({ ...p, [n]: { ...p[n], attempted: true, marks } }))
+  }
+
+  const title = paperMeta ? `${paperMeta.subject} ${paperMeta.unit}` : (qp?.label.replace(/\.pdf$/i, '') ?? '')
+  const toggleStar = (n: number) => {
+    setStarred((s) => (s.includes(n) ? s.filter((x) => x !== n) : [...s, n].sort((a, b) => a - b)))
+    const list = loadBookmarks().filter((b) => !(b.key === storeKey && b.question === n))
+    const adding = !starred.includes(n)
+    writeBookmarks(adding
+      ? [{ key: storeKey, question: n, title, sitting: paperMeta ? sessionLabel(paperMeta) : '', at: new Date().toISOString() }, ...list]
+      : list)
+  }
+  const toggleComplete = () => {
+    if (!completed) recordCompleted()
+    setCompleted((c) => !c)
+  }
 
   const total = Object.values(progress).reduce((s, v) => s + (v.marks ?? 0), 0)
   const done = questions.filter(attempted).length
@@ -144,8 +207,10 @@ export function PracticePage() {
   const scored = Object.values(progress).filter((v) => v.marks != null).length
   useEffect(() => {
     if (!storeKey || !paperMeta) return
-    if (attemptedCount === 0 && scored === 0) return
+    if (attemptedCount === 0 && scored === 0 && !completed && mockMinutes === 0) return
     saveEntry({
+      completed: completed || undefined,
+      mockMinutes: mockMinutes || undefined,
       key: storeKey,
       level: paperMeta.level,
       subject: paperMeta.subject,
@@ -164,14 +229,56 @@ export function PracticePage() {
       attempted: attemptedCount,
       at: new Date().toISOString(),
     })
-  }, [storeKey, paperMeta, total, scored, attemptedCount, questions.length, result])
+  }, [storeKey, paperMeta, total, scored, attemptedCount, questions.length, result, completed, mockMinutes])
+
+  // Keyboard shortcuts, while a paper is open and you are not typing in a box.
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {})
+  keys.current = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement | null
+    if (t && (t.closest('input, textarea, select, [contenteditable="true"]'))) return
+    if (e.metaKey || e.ctrlKey || e.altKey) return
+    const i = questions.indexOf(current)
+    const go = (n: number | undefined) => {
+      if (n == null) return
+      setCurrent(n); setQpScrollTo(n); setMsScrollTo(n)
+    }
+    const k = e.key
+    if (k === 'ArrowRight' || k === 'n' || k === 'N') go(questions[i + 1])
+    else if (k === 'ArrowLeft' || k === 'p' || k === 'P') go(questions[i - 1])
+    else if ((k === 'm' || k === 'M') && !mocking) markAttempted(current)
+    else if (k === 'b' || k === 'B') toggleStar(current)
+    else if (k === 'd' || k === 'D') setTool((x) => (x === 'off' ? 'pen' : x === 'pen' ? 'highlight' : x === 'highlight' ? 'eraser' : 'off'))
+    else if (k === 'Escape') { setTool('off'); setHelp(false); return }
+    else if (k === 'f' || k === 'F') toggleFullscreen()
+    else if (k === '?') setHelp((h) => !h)
+    else return
+    e.preventDefault()
+  }
+  useEffect(() => {
+    if (!qp || !ms) return
+    const onKey = (e: KeyboardEvent) => keys.current(e)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [qp, ms])
+
+  function toggleFullscreen() {
+    const node = shell.current
+    if (!node) return
+    if (document.fullscreenElement) document.exitFullscreen()
+    else node.requestFullscreen?.().catch(() => {})
+  }
 
   if (!qp || !ms) {
     return <Setup busy={busy} error={error} onOpenPaper={openPaper} />
   }
 
   return (
-    <div ref={shell} className="bg-bg">
+    <div
+      ref={shell}
+      // On a wide screen the paper list is a column beside the viewer, so the
+      // viewer moves over for it instead of sitting underneath.
+      className={'bg-bg transition-[padding] duration-300 ' + (sidebarOpen && siblings.length > 1 ? 'lg:pl-[18.5rem]' : '')}
+    >
       <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
         <div>
           {paperMeta ? (
@@ -217,14 +324,22 @@ export function PracticePage() {
             </button>
           )}
           <button
-            onClick={() => {
-              const node = shell.current
-              if (!node) return
-              if (document.fullscreenElement) document.exitFullscreen()
-              else node.requestFullscreen?.().catch(() => {})
-            }}
+            onClick={toggleComplete}
+            className={
+              'h-10 px-3 rounded-xl border text-sm font-semibold transition-colors inline-flex items-center gap-1.5 ' +
+              (completed
+                ? 'border-emerald-400/60 bg-emerald-400/15 text-ink'
+                : 'border-line text-muted hover:text-ink')
+            }
+            title={completed ? 'Marked complete. Click to undo.' : 'Mark this paper complete'}
+          >
+            {completed ? <CheckCircle2 size={15} className="text-emerald-300" /> : <Circle size={15} />}
+            {completed ? 'Completed' : 'Mark complete'}
+          </button>
+          <button
+            onClick={toggleFullscreen}
             className="h-10 px-3 rounded-xl border border-line text-sm font-semibold text-muted hover:text-ink transition-colors inline-flex items-center gap-1.5"
-            title="Fill the screen"
+            title="Fill the screen (F)"
           >
             <Expand size={15} /> Fullscreen
           </button>
@@ -261,19 +376,62 @@ export function PracticePage() {
           />
           <MockTimer
             onStart={() => {
-              const node = shell.current
-              if (node && !document.fullscreenElement) node.requestFullscreen?.().catch(() => {})
+              setMocking(true)
+              setTool('off')
+              if (!document.fullscreenElement) toggleFullscreen()
+            }}
+            onEnd={(seconds) => {
+              setMocking(false)
+              const minutes = Math.round(seconds / 60)
+              if (minutes > 0) { recordMock(minutes); setMockMinutes((m) => m + minutes) }
             }}
             onTimeUp={() => setGated(false)}
           />
+          <a
+            href={reportLink(title, paperMeta ? sessionLabel(paperMeta) : '', current)}
+            className="h-10 px-3 rounded-xl border border-line text-sm font-semibold text-muted hover:text-ink transition-colors inline-flex items-center gap-1.5"
+            title="Something wrong with this paper? Tell us."
+          >
+            <Flag size={14} /> Report a problem
+          </a>
+          <div className="relative">
+            <button
+              onClick={() => setHelp((h) => !h)}
+              className="h-10 w-10 rounded-xl border border-line text-muted hover:text-ink transition-colors grid place-items-center"
+              title="Keyboard shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+              aria-expanded={help}
+            >
+              <Keyboard size={16} />
+            </button>
+            {help && (
+              <div className="absolute right-0 top-12 z-40 w-72 rounded-2xl border border-line bg-bg/95 backdrop-blur-xl p-4 shadow-2xl">
+                <div className="text-xs font-semibold uppercase tracking-[.09em] text-muted mb-2">Keyboard shortcuts</div>
+                <dl className="space-y-1.5">
+                  {SHORTCUTS.map(([k, what]) => (
+                    <div key={k} className="flex items-center justify-between gap-3 text-sm">
+                      <dt className="text-muted">{what}</dt>
+                      <dd><kbd className="rounded-md border border-line bg-black/30 px-1.5 py-0.5 text-xs font-semibold">{k}</kbd></dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            )}
+          </div>
           <button
-            onClick={() => { setQp(null); setMs(null); setProgress({}); setCurrent(1) }}
+            onClick={() => { setQp(null); setMs(null); setProgress({}); setCurrent(1); setTool('off') }}
             className="h-10 px-3 rounded-xl border border-line text-sm font-semibold text-muted hover:text-ink transition-colors inline-flex items-center gap-1.5"
           >
             <RotateCcw size={14} /> New paper
           </button>
         </div>
       </div>
+
+      {mocking && (
+        <div className="mb-3 rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-sm">
+          <b>Mock in progress.</b> The mark scheme is hidden until you end the mock or the time runs out.
+        </div>
+      )}
 
       {questions.length > 0 && (
         <div className="sticky top-16 z-20 -mx-1 px-1 py-3 mb-3 bg-bg/95 backdrop-blur border-b border-line/60 flex flex-wrap justify-center gap-1.5">
@@ -282,17 +440,34 @@ export function PracticePage() {
               key={n}
               onClick={() => { setCurrent(n); setQpScrollTo(n); setMsScrollTo(n) }}
               className={
-                'h-9 min-w-9 px-2 rounded-xl text-sm font-semibold transition-colors border ' +
+                'relative h-9 min-w-9 px-2 rounded-xl text-sm font-semibold transition-colors border ' +
                 (n === current
                   ? 'border-violet-400/60 bg-[#0047AB]/30 text-ink'
                   : attempted(n)
                     ? 'border-emerald-400/30 bg-emerald-400/10 text-[#82C8E5]'
                     : 'border-line bg-black/25 text-muted hover:text-ink')
               }
+              aria-label={`Question ${n}${starred.includes(n) ? ', bookmarked' : ''}`}
             >
               {n}
+              {starred.includes(n) && (
+                <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-amber-300 ring-2 ring-bg" aria-hidden="true" />
+              )}
             </button>
           ))}
+          <button
+            onClick={() => toggleStar(current)}
+            className={
+              'h-9 px-2.5 rounded-xl text-sm font-semibold transition-colors border inline-flex items-center gap-1.5 ' +
+              (starred.includes(current)
+                ? 'border-amber-300/60 bg-amber-300/15 text-ink'
+                : 'border-line bg-black/25 text-muted hover:text-ink')
+            }
+            title="Bookmark this question (B)"
+          >
+            <Bookmark size={14} className={starred.includes(current) ? 'fill-amber-300 text-amber-300' : ''} />
+            {starred.includes(current) ? `Q${current} saved` : `Save Q${current}`}
+          </button>
         </div>
       )}
 
@@ -334,6 +509,33 @@ export function PracticePage() {
         )}
       </AnimatePresence>
 
+      {(() => {
+        const paperPane = (
+          <Pane
+            title="Question paper"
+            tone="teal"
+            paper={qp}
+            height={paneHeight}
+            // Jumping to a question is useful in both modes: full paper view
+            // still benefits from being able to land on question 12 directly.
+            // Reading down the paper also reports which question you have reached,
+            // so the mark scheme keeps pace instead of being left behind.
+            scrollTo={qpScrollTo}
+            onScrolledTo={() => setQpScrollTo(null)}
+            onVisibleQuestion={setCurrent}
+            ink={{
+              tool,
+              strokes: ink,
+              onChange: (page, strokes) => setInk((all) => ({ ...all, [page]: strokes })),
+            }}
+            tools={<InkTools tool={tool} onTool={setTool} onClear={() => {
+              if (Object.keys(ink).length && confirm('Rub out everything you drew on this paper?')) setInk({})
+            }} />}
+          />
+        )
+        // A mock is the question paper alone, full width, as in the exam hall.
+        if (mocking) return paperPane
+        return (
       <SplitView
         stacked={stacked}
         split={split}
@@ -341,19 +543,7 @@ export function PracticePage() {
         height={paneHeight}
         onHeight={setPaneHeight}
       >
-        <Pane
-          title="Question paper"
-          tone="teal"
-          paper={qp}
-          height={paneHeight}
-          // Jumping to a question is useful in both modes: full paper view
-          // still benefits from being able to land on question 12 directly.
-          // Reading down the paper also reports which question you have reached,
-          // so the mark scheme keeps pace instead of being left behind.
-          scrollTo={qpScrollTo}
-          onScrolledTo={() => setQpScrollTo(null)}
-          onVisibleQuestion={setCurrent}
-        />
+        {paperPane}
 
         <div className="relative min-w-0">
           <Pane
@@ -383,8 +573,10 @@ export function PracticePage() {
           />
         </div>
       </SplitView>
+        )
+      })()}
 
-      {mode === 'question' && attempted(current) && (
+      {mode === 'question' && attempted(current) && !mocking && (
         <Card className="p-4 mt-4">
           <div className="flex flex-wrap items-center gap-4">
             <Field label={`Marks you scored on Q${current}`}>
@@ -417,6 +609,58 @@ export function PracticePage() {
   )
 }
 
+/** An email to the maintainer about the open paper, filled in with which one. */
+function reportLink(title: string, sitting: string, question: number): string {
+  const subject = `ExamKit problem: ${title}${sitting ? ` (${sitting})` : ''}`
+  const body = [
+    `Paper: ${title}${sitting ? `, ${sitting}` : ''}`,
+    `Question on screen: ${question}`,
+    `Page: ${window.location.href}`,
+    '',
+    'What is wrong (wrong paper, missing mark scheme, pages out of order, something else):',
+    '',
+  ].join('\n')
+  return `mailto:erfanul100@gmail.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+}
+
+const INK_TOOLS: { value: InkTool; label: string; icon: React.ReactNode }[] = [
+  { value: 'off', label: 'Read (no pen)', icon: <MousePointer2 size={13} /> },
+  { value: 'pen', label: 'Pen', icon: <PenLine size={13} /> },
+  { value: 'highlight', label: 'Highlighter', icon: <Highlighter size={13} /> },
+  { value: 'eraser', label: 'Eraser', icon: <Eraser size={13} /> },
+]
+
+/** Pen, highlighter and eraser for writing on the question paper. */
+function InkTools({ tool, onTool, onClear }: { tool: InkTool; onTool: (t: InkTool) => void; onClear: () => void }) {
+  return (
+    <div className="inline-flex items-center rounded-lg border border-line bg-black/25 h-7" role="toolbar" aria-label="Drawing tools">
+      {INK_TOOLS.map((t) => (
+        <button
+          key={t.value}
+          onClick={() => onTool(t.value)}
+          aria-pressed={tool === t.value}
+          title={`${t.label} (D)`}
+          aria-label={t.label}
+          className={
+            'h-full w-7 grid place-items-center transition-colors ' +
+            (tool === t.value ? 'bg-white/15 text-ink rounded-md' : 'text-muted hover:text-ink')
+          }
+        >
+          {t.icon}
+        </button>
+      ))}
+      <button
+        onClick={onClear}
+        title="Rub out everything on this paper"
+        aria-label="Clear drawings"
+        className="h-full w-7 grid place-items-center text-muted hover:text-rose-400 transition-colors"
+      >
+        <Trash2 size={13} />
+      </button>
+    </div>
+  )
+}
+
 /** A library paper carries its filename in the key of the URL that streams it. */
 function labelOf(source: File | string): string {
   if (typeof source !== 'string') return source.name
@@ -443,12 +687,32 @@ function formatClock(total: number): string {
  * and, when the time is up, reveals the mark scheme so you can grade the paper
  * yourself. Purely a timer — it never forces you to stop.
  */
-function MockTimer({ onStart, onTimeUp }: { onStart: () => void; onTimeUp: () => void }) {
+function MockTimer({ onStart, onTimeUp, onEnd }: {
+  onStart: () => void
+  onTimeUp: () => void
+  /** The mock is over, by time or by choice: how many seconds were sat. */
+  onEnd: (seconds: number) => void
+}) {
   const [minutes, setMinutes] = useState(90)
   const [remaining, setRemaining] = useState<number | null>(null) // seconds; null = idle
   const [running, setRunning] = useState(false)
   const [setup, setSetup] = useState(false)
   const firedTimeUp = useRef(false)
+  const startedWith = useRef(0)
+  const ended = useRef(false)
+  const finish = (left: number) => {
+    if (ended.current) return
+    ended.current = true
+    onEnd(Math.max(0, startedWith.current - left))
+  }
+
+  // Leaving the page mid-mock still counts the time sat.
+  const live = useRef({ remaining, finish })
+  live.current = { remaining, finish }
+  useEffect(() => () => {
+    const { remaining: r, finish: f } = live.current
+    if (r != null) f(r)
+  }, [])
 
   useEffect(() => {
     if (!running) return
@@ -460,18 +724,24 @@ function MockTimer({ onStart, onTimeUp }: { onStart: () => void; onTimeUp: () =>
     if (remaining === 0 && running && !firedTimeUp.current) {
       firedTimeUp.current = true
       setRunning(false)
+      finish(0)
       onTimeUp()
     }
   }, [remaining, running, onTimeUp])
 
   const begin = () => {
     firedTimeUp.current = false
+    ended.current = false
+    startedWith.current = minutes * 60
     setRemaining(minutes * 60)
     setRunning(true)
     setSetup(false)
     onStart()
   }
-  const stop = () => { setRunning(false); setRemaining(null); firedTimeUp.current = false }
+  const stop = () => {
+    if (remaining != null) finish(remaining)
+    setRunning(false); setRemaining(null); firedTimeUp.current = false
+  }
 
   const done = remaining === 0
   const urgent = remaining != null && remaining <= 300 && !done // last five minutes
@@ -550,7 +820,7 @@ function MockTimer({ onStart, onTimeUp }: { onStart: () => void; onTimeUp: () =>
                 {running ? <Pause size={13} /> : <Play size={13} />}{running ? 'Pause' : 'Resume'}
               </button>
             )}
-            {done && <span className="text-[11px] text-rose-200/80">Mark scheme unlocked — grade yourself.</span>}
+            {done && <span className="text-[11px] text-rose-200/80">Mark scheme unlocked. Grade yourself.</span>}
             <button
               onClick={stop}
               className="h-8 px-2.5 rounded-lg border border-line text-xs font-semibold text-muted hover:text-ink transition-colors inline-flex items-center gap-1"
@@ -828,8 +1098,12 @@ function sliceFor(
 
 function Pane({
   title, tone, paper, question, slice, locked, lockNote, onUnlock, height, onSetAnchor,
-  scrollTo, onScrolledTo, onVisibleQuestion,
+  scrollTo, onScrolledTo, onVisibleQuestion, ink, tools,
 }: {
+  /** Writing on the pages: the tool in hand and the strokes per page. */
+  ink?: { tool: InkTool; strokes: Record<number, Stroke[]>; onChange: (page: number, strokes: Stroke[]) => void }
+  /** Extra controls for the header, beside the zoom. */
+  tools?: React.ReactNode
   height: number
   onSetAnchor?: (page: number, y: number) => void
   title: string
@@ -919,7 +1193,8 @@ function Pane({
         <span className={'text-xs font-semibold uppercase tracking-[.09em] ' + TONES[tone].text}>
           {title}
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {tools}
           <div className="inline-flex items-center rounded-lg border border-line bg-black/25 h-7">
             <button
               onClick={() => setZoom((z) => Math.max(0.6, Math.round((z - 0.2) * 10) / 10))}
@@ -992,6 +1267,11 @@ function Pane({
                     ? anchorFor(paper.anchors, scrollTo)!.y
                     : undefined}
                   onScrolled={onScrolledTo}
+                  ink={ink && {
+                    tool: ink.tool,
+                    strokes: ink.strokes[page] ?? [],
+                    onChange: (s) => ink.onChange(page, s),
+                  }}
                 />
               )
             })}
@@ -1028,8 +1308,9 @@ function Pane({
  * rasterises once it is near the viewport.
  */
 function PdfPage({
-  paper, pageNumber, size, width, scroller, target, clip, onScrolled,
+  paper, pageNumber, size, width, scroller, target, clip, onScrolled, ink,
 }: {
+  ink?: { tool: InkTool; strokes: Stroke[]; onChange: (s: Stroke[]) => void }
   paper: LoadedPaper
   pageNumber: number
   size: { width: number; height: number }
@@ -1089,7 +1370,7 @@ function PdfPage({
       ref={holder}
       data-page={pageNumber}
       data-clip-top={top}
-      className="mb-2 mx-auto rounded-lg bg-white overflow-hidden"
+      className="relative mb-2 mx-auto rounded-lg bg-white overflow-hidden"
       style={{ width, height }}
     >
       <canvas
@@ -1097,6 +1378,17 @@ function PdfPage({
         className="block"
         style={{ marginTop: clip ? -Math.round(top * scale) : 0 }}
       />
+      {ink && (near || ink.strokes.length > 0) && (
+        <InkLayer
+          width={width}
+          height={height}
+          scale={scale}
+          top={top}
+          tool={ink.tool}
+          strokes={ink.strokes}
+          onChange={ink.onChange}
+        />
+      )}
     </div>
   )
 }

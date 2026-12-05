@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { motion } from 'motion/react'
-import { LineChart, Trash2, TrendingUp } from 'lucide-react'
+import { Bookmark, CalendarDays, CheckCircle2, Flame, LineChart, Timer, Trash2, TrendingUp } from 'lucide-react'
 import { Card, Meter, TONES } from '@/components/ui'
 import { Link } from '@/lib/router'
 import { GRADE_COLORS } from '@/lib/types'
 import { LogEntry, clearLog, loadLog, percentOf, removeEntry, trend, unitAverages } from '@/lib/log'
 import { CountUp, Reveal } from '@/components/motion'
+import { Day, calendar, loadActivity, streak } from '@/lib/activity'
+import { SavedQuestion, loadBookmarks } from '@/lib/bookmarks'
 
 const SHORT: Record<string, string> = {
   January: 'Jan', 'May/June': 'May/June', 'October/November': 'Oct/Nov',
@@ -22,9 +24,11 @@ const sitting = (e: LogEntry) => (e.year ? `${SHORT[e.session] ?? e.session} ${e
  */
 export function LogPage() {
   const [entries, setEntries] = useState<LogEntry[]>([])
+  const [activity, setActivity] = useState<Record<string, Day>>({})
+  const [saved, setSaved] = useState<SavedQuestion[]>([])
 
   useEffect(() => {
-    const read = () => setEntries(loadLog())
+    const read = () => { setEntries(loadLog()); setActivity(loadActivity()); setSaved(loadBookmarks()) }
     read()
     // 'practice-log' fires in this tab, 'storage' in the others.
     window.addEventListener('practice-log', read)
@@ -41,6 +45,10 @@ export function LogPage() {
     ? Math.round(scored.reduce((s, r) => s + r.percent, 0) / scored.length)
     : null
   const totalMarks = entries.reduce((s, e) => s + e.marks, 0)
+  const days = useMemo(() => streak(activity), [activity])
+  const weeks = useMemo(() => calendar(20, activity), [activity])
+  const completedCount = entries.filter((e) => e.completed).length
+  const mockMinutes = entries.reduce((s, e) => s + (e.mockMinutes ?? 0), 0)
 
   return (
     <>
@@ -82,9 +90,63 @@ export function LogPage() {
         <div className="space-y-4">
           <div className="grid sm:grid-cols-3 gap-4">
             <Stat label="Papers marked" value={String(entries.length)} tone="teal" />
-            <Stat label="Average score" value={average == null ? '—' : `${average}%`} tone="violet" />
+            <Stat label="Average score" value={average == null ? 'None yet' : `${average}%`} tone="violet" />
             <Stat label="Marks scored" value={String(totalMarks)} tone="amber" />
           </div>
+
+          <Card className="p-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h2 className="font-display text-lg font-semibold tracking-tight flex items-center gap-2">
+                  <CalendarDays size={17} className="text-[#82C8E5]" /> When you practised
+                </h2>
+                <p className="text-sm text-muted mt-1">The last 20 weeks. Darker days, more questions.</p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-sm">
+                <Pill icon={<Flame size={14} className="text-orange-400" />} text={`${days.current} day streak`} />
+                <Pill icon={<Flame size={14} className="text-muted" />} text={`Best ${days.best}`} />
+                <Pill icon={<CheckCircle2 size={14} className="text-emerald-300" />} text={`${completedCount} completed`} />
+                <Pill icon={<Timer size={14} className="text-amber-300" />} text={`${mockMinutes} mock min`} />
+              </div>
+            </div>
+            <div className="mt-5 overflow-x-auto no-scrollbar">
+              <div className="inline-flex gap-1">
+                {weeks.map((col, w) => (
+                  <div key={w} className="flex flex-col gap-1">
+                    {col.map(({ key, day, future }) => {
+                      const q = day?.questions ?? 0
+                      const busy = q + (day?.completed ?? 0) * 3 + Math.round((day?.mockMinutes ?? 0) / 20)
+                      const shade = future ? 'bg-transparent' : busy === 0 ? 'bg-white/[.05]'
+                        : busy < 3 ? 'bg-[#0891B2]/40' : busy < 8 ? 'bg-[#0891B2]/70' : 'bg-[#22D3EE]'
+                      return (
+                        <span
+                          key={key}
+                          className={'h-3.5 w-3.5 rounded-[4px] ' + shade}
+                          title={future ? '' : `${key}: ${q} question${q === 1 ? '' : 's'}${day?.completed ? `, ${day.completed} completed` : ''}${day?.mockMinutes ? `, ${day.mockMinutes} mock min` : ''}`}
+                        />
+                      )
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </Card>
+
+          {saved.length > 0 && (
+            <Card className="p-5">
+              <h2 className="font-display text-lg font-semibold tracking-tight flex items-center gap-2">
+                <Bookmark size={17} className="text-amber-300" /> Saved questions
+              </h2>
+              <p className="text-sm text-muted mt-1">Questions you bookmarked to come back to.</p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                {saved.map((b) => (
+                  <span key={b.key + b.question} className="rounded-xl border border-line bg-black/20 px-3 py-2 text-sm">
+                    <b>{b.title}</b>{b.sitting ? <span className="text-muted"> · {b.sitting}</span> : null} · Q{b.question}
+                  </span>
+                ))}
+              </div>
+            </Card>
+          )}
 
           {scored.length >= 2 && (
             <Card className="p-5">
@@ -157,8 +219,10 @@ export function LogPage() {
                     className="flex items-center gap-3 rounded-xl border border-line/60 bg-black/20 px-3 py-2.5"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm font-semibold truncate">
+                      <div className="text-sm font-semibold truncate flex items-center gap-1.5">
                         {e.subject} {e.unit}
+                        {e.completed && <CheckCircle2 size={13} className="text-emerald-300 shrink-0" aria-label="completed" />}
+                        {e.mockMinutes ? <span className="text-[10px] font-semibold text-amber-300/90 border border-amber-300/30 rounded px-1">mock {e.mockMinutes}m</span> : null}
                       </div>
                       <div className="text-[11px] text-muted truncate">
                         {e.level} · {sitting(e)} · {e.attempted}/{e.questions} questions
@@ -204,5 +268,13 @@ function Stat({ label, value, tone }: { label: string; value: string; tone: 'tea
         {Number.isFinite(numeric) ? <><CountUp value={numeric} />{suffix}</> : value}
       </div>
     </Card>
+  )
+}
+
+function Pill({ icon, text }: { icon: React.ReactNode; text: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border border-line bg-black/25 font-semibold">
+      {icon}{text}
+    </span>
   )
 }

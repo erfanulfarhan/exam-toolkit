@@ -26,6 +26,10 @@ export type LogEntry = {
   umsMax?: number
   questions: number
   attempted: number
+  /** Marked complete by the student. */
+  completed?: boolean
+  /** Minutes spent in mock conditions on this paper, if it was sat as a mock. */
+  mockMinutes?: number
   /** ISO timestamp of the most recent marking. */
   at: string
 }
